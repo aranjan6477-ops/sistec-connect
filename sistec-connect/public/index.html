@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SISTEC Connect</title>
+  <meta name="description" content="SISTEC campus social platform for student profiles, 24-hour stories, and event galleries.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23111821'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-weight='800' font-size='28' fill='%232dd4bf'%3ESC%3C/text%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+  <!-- AUTH -->
+  <section id="auth" class="auth hidden">
+    <div class="auth-side">
+      <div class="auth-hero-inner">
+        <span class="hero-badge">SISTEC Campus</span>
+        <h1>SISTEC<br>Connect</h1>
+        <p class="hero-lead">Your campus in one dark, distraction-free space. Share 24-hour stories, event galleries, and connect with classmates.</p>
+        <div class="hero-features">
+          <div class="hero-feat">
+            <strong>24-Hour Stories</strong>
+            <span>Daily campus moments that refresh every 24 hours.</span>
+          </div>
+          <div class="hero-feat">
+            <strong>Event Galleries</strong>
+            <span>Share a 6-character code so everyone can upload photos &amp; videos.</span>
+          </div>
+          <div class="hero-feat">
+            <strong>Student Directory</strong>
+            <span>Find peers across branches and years.</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-card-head">
+          <div class="auth-brand-row">
+            <span class="brand-mark">SC</span>
+            <span class="auth-brand-label">SISTEC Connect</span>
+          </div>
+          <h2>Welcome back</h2>
+          <p class="sub">Sign in with your enrollment number or college email.</p>
+        </div>
+
+        <div class="tabs" role="tablist">
+          <button id="tab-login" class="active" type="button" role="tab" aria-selected="true">Log in</button>
+          <button id="tab-register" type="button" role="tab" aria-selected="false">Create account</button>
+        </div>
+
+        <form id="login-form">
+          <label>Email or enrollment number
+            <input name="identifier" placeholder="0187CS221001 or you@sistec.ac.in" autocomplete="username" required>
+          </label>
+          <label>Password
+            <input name="password" type="password" placeholder="Enter your password" autocomplete="current-password" required>
+          </label>
+          <button class="btn btn-lg" type="submit">Log in</button>
+        </form>
+
+        <form id="register-form" class="hidden">
+          <label>Full name
+            <input name="name" placeholder="Your full name" autocomplete="name" required>
+          </label>
+          <label>Enrollment number
+            <input name="enrollment" placeholder="e.g. 0187CS221001" required>
+          </label>
+          <label>College email
+            <input name="email" type="email" placeholder="you@sistec.ac.in" autocomplete="email" required>
+          </label>
+          <div class="row">
+            <label>Branch
+              <select name="branch">
+                <option>CSE</option><option>IT</option><option>ECE</option><option>EE</option>
+                <option>ME</option><option>CE</option><option>AI &amp; DS</option><option>MBA</option>
+              </select>
+            </label>
+            <label>Year
+              <select name="year">
+                <option>1st</option><option>2nd</option><option>3rd</option><option>4th</option>
+              </select>
+            </label>
+          </div>
+          <label>Password (6+ characters)
+            <input name="password" type="password" minlength="6" placeholder="Create a password" autocomplete="new-password" required>
+          </label>
+          <button class="btn btn-lg" type="submit">Create account</button>
+        </form>
+        <p id="auth-error" class="error" role="alert"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- APP SHELL -->
+  <div id="app" class="hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="#/feed">
+          <span class="brand-mark">SC</span>
+          <span>SISTEC Connect</span>
+        </a>
+        <nav class="desktop-nav" aria-label="Main navigation"></nav>
+        <div class="topbar-actions">
+          <a href="#/profile" id="topbar-user" class="user-pill" title="Your profile"></a>
+          <button id="logout" class="btn ghost sm" type="button">Log out</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="view"></main>
+
+    <nav class="mobile-nav" aria-label="Mobile navigation"></nav>
+  </div>
+
+  <!-- Media Viewer -->
+  <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true" aria-label="Media viewer">
+    <button id="viewer-close" class="viewer-btn close" aria-label="Close">&times;</button>
+    <button id="viewer-prev" class="viewer-btn nav prev hidden" aria-label="Previous">&#8249;</button>
+    <div id="viewer-body" class="viewer-content"></div>
+    <button id="viewer-next" class="viewer-btn nav next hidden" aria-label="Next">&#8250;</button>
+  </div>
+
+  <!-- Edit Modal -->
+  <div id="modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3 id="modal-title">Edit</h3>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Close">&times;</button>
+      </div>
+      <div id="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
