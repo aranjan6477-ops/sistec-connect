@@ -1,0 +1,25 @@
+{
+  "name": "SISTEC Connect",
+  "short_name": "SISTEC",
+  "description": "SISTEC campus social app: 24h stories, event galleries, and QR batchmate finder.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080d13",
+  "theme_color": "#080d13",
+  "icons": [
+    {
+      "src": "/img/sistec-logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/img/sistec-logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

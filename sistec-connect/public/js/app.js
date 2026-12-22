@@ -52,7 +52,40 @@ const timeAgo = (d) => {
 
 const mediaTag = (m, controls = false) => m.type === 'video'
   ? `<video src="${esc(m.file)}" ${controls ? 'controls autoplay' : 'muted preload="metadata"'} playsinline></video>`
-  : `<img src="${esc(m.file)}" alt="" loading="lazy">`;
+  : `<img src="${esc(m.file)}" alt="" loading="lazy" onerror="this.onerror=null;this.style.opacity='0.25';">`;
+
+async function normalizeImageFile(file) {
+  if (!file || !file.type.startsWith('image/') || file.type === 'image/gif' || file.type === 'image/svg+xml') return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const max = 1600;
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close?.();
+    const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.86));
+    if (!blob) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'photo';
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
+async function normalizeFormMedia(formEl) {
+  const fd = new FormData(formEl);
+  const out = new FormData();
+  for (const [key, val] of fd.entries()) {
+    if (val instanceof File && val.size > 0 && val.type.startsWith('image/')) {
+      out.append(key, await normalizeImageFile(val));
+    } else {
+      out.append(key, val);
+    }
+  }
+  return out;
+}
 
 const avatar = (u, cls = 'avatar') => u?.avatar
   ? `<img class="${cls}" src="${esc(u.avatar)}" alt="${esc(u.name || '')}">`
@@ -549,7 +582,7 @@ async function feedView() {
     e.preventDefault();
     try {
       await withBusy(e.target.querySelector('button[type="submit"]'), 'Publishing...', async () => {
-        await api('/posts', { method: 'POST', form: new FormData(e.target) });
+        await api('/posts', { method: 'POST', form: await normalizeFormMedia(e.target) });
         e.target.reset();
         $('#post-preview').classList.add('hidden');
         $('#post-preview').innerHTML = '';
@@ -590,7 +623,7 @@ async function storiesView() {
     e.preventDefault();
     try {
       await withBusy(e.target.querySelector('button[type="submit"]'), 'Posting...', async () => {
-        await api('/stories', { method: 'POST', form: new FormData(e.target) });
+        await api('/stories', { method: 'POST', form: await normalizeFormMedia(e.target) });
         toast('Story posted'); storiesView();
       });
     } catch (err) { toast(err.message); }
@@ -708,7 +741,7 @@ async function eventDetail(code) {
       e.preventDefault();
       try {
         await withBusy(e.target.querySelector('button[type="submit"]'), 'Uploading...', async () => {
-          const r = await api(`/events/${ev.code}/media`, { method: 'POST', form: new FormData(e.target) });
+          const r = await api(`/events/${ev.code}/media`, { method: 'POST', form: await normalizeFormMedia(e.target) });
           toast(`${r.count} file${r.count > 1 ? 's' : ''} uploaded`);
           eventDetail(ev.code);
         });
@@ -860,7 +893,7 @@ function profileView() {
     e.preventDefault();
     try {
       await withBusy(e.target.querySelector('button[type="submit"]'), 'Saving...', async () => {
-        me = await api('/auth/me', { method: 'PUT', form: new FormData(e.target) });
+        me = await api('/auth/me', { method: 'PUT', form: await normalizeFormMedia(e.target) });
         renderNav();
         toast('Profile saved');
         profileView();
@@ -1099,5 +1132,26 @@ async function boot() {
   $('#app').classList.toggle('hidden', !me);
   if (me) { renderNav(); route(); }
 }
+
+/* ---------- PWA App Install & Service Worker ---------- */
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}
+
+let deferredPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  $('#install-app-btn')?.classList.remove('hidden');
+});
+
+$('#install-app-btn')?.addEventListener('click', async () => {
+  if (!deferredPrompt) return;
+  deferredPrompt.prompt();
+  const { outcome } = await deferredPrompt.userChoice;
+  if (outcome === 'accepted') toast('Installing SISTEC Connect app...');
+  deferredPrompt = null;
+  $('#install-app-btn')?.classList.add('hidden');
+});
 
 boot();
