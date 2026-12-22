@@ -978,7 +978,11 @@ async function adminView() {
         };
       });
       box.querySelectorAll('[data-del-post]').forEach(btn => {
-        btn.onclick = async () => { if (confirm('Delete this post?')) { await api(`/admin/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); toast('Post deleted'); renderTab(); } };
+        btn.onclick = async () => {
+          if (!confirm('Delete this post?')) return;
+          try { await api(`/admin/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); toast('Post deleted'); renderTab(); }
+          catch (err) { toast(err.message); }
+        };
       });
     } else if (tab === 'stories') {
       const stories = await api('/admin/stories');
@@ -1000,7 +1004,11 @@ async function adminView() {
         };
       });
       box.querySelectorAll('[data-del-story]').forEach(btn => {
-        btn.onclick = async () => { if (confirm('Delete this story permanently?')) { await api(`/admin/stories/${btn.dataset.delStory}`, { method: 'DELETE' }); toast('Story deleted'); renderTab(); } };
+        btn.onclick = async () => {
+          if (!confirm('Delete this story permanently?')) return;
+          try { await api(`/admin/stories/${btn.dataset.delStory}`, { method: 'DELETE' }); toast('Story deleted'); renderTab(); }
+          catch (err) { toast(err.message); }
+        };
       });
     } else if (tab === 'events') {
       const events = await api('/admin/events');
@@ -1025,7 +1033,11 @@ async function adminView() {
         };
       });
       box.querySelectorAll('[data-del-ev]').forEach(btn => {
-        btn.onclick = async () => { if (confirm('Delete this event and all its media?')) { await api(`/admin/events/${btn.dataset.delEv}`, { method: 'DELETE' }); toast('Event deleted'); renderTab(); } };
+        btn.onclick = async () => {
+          if (!confirm('Delete this event and all its media?')) return;
+          try { await api(`/admin/events/${btn.dataset.delEv}`, { method: 'DELETE' }); toast('Event deleted'); renderTab(); }
+          catch (err) { toast(err.message); }
+        };
       });
     }
   }

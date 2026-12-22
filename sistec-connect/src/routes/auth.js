@@ -37,12 +37,16 @@ router.post('/login', (req, res) => {
   res.json({ token: sign(user), user: safe(user) });
 });
 
-router.get('/me', requireAuth, (req, res) =>
-  res.json(safe(db.prepare('SELECT * FROM users WHERE id=?').get(req.userId))));
+router.get('/me', requireAuth, (req, res) => {
+  const user = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
+  if (!user) return res.status(401).json({ error: 'Account no longer exists.' });
+  res.json(safe(user));
+});
 
 router.put('/me', requireAuth, upload.single('avatar'), (req, res) => {
   const { name, bio, branch, year } = req.body;
   const cur = db.prepare('SELECT * FROM users WHERE id=?').get(req.userId);
+  if (!cur) return res.status(404).json({ error: 'User not found.' });
   const avatar = req.file ? '/uploads/' + req.file.filename : cur.avatar;
   db.prepare('UPDATE users SET name=?, bio=?, branch=?, year=?, avatar=? WHERE id=?')
     .run(name || cur.name, bio ?? cur.bio, branch ?? cur.branch, year ?? cur.year, avatar, req.userId);
