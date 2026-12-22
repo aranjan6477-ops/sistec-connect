@@ -3,6 +3,7 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const app = express();
+app.set('trust proxy', 1);
 
 const uploadsDir = path.join(__dirname, '..', 'uploads');
 fs.mkdirSync(uploadsDir, { recursive: true });
@@ -22,4 +23,4 @@ app.use('/api/admin', require('./routes/admin'));
 app.use((err, req, res, next) => res.status(400).json({ error: err.message || 'Something went wrong.' }));
 
 const PORT = process.env.PORT || 3000;
-app.listen(PORT, () => console.log(`SISTEC Connect running at http://localhost:${PORT}`));
+app.listen(PORT, '0.0.0.0', () => console.log(`SISTEC Connect running at http://localhost:${PORT}`));

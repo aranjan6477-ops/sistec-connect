@@ -7,6 +7,7 @@ const esc = (s = '') => String(s).replace(/[&<>"']/g, c => ({
 
 let me = null;
 let viewerState = { items: [], index: 0, onDelete: null, isStory: false, onRefresh: null };
+let qrStream = null;
 
 const NAV_ITEMS = [
   { id: 'feed', label: 'Feed', icon: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>' },
@@ -82,6 +83,175 @@ function bindPreview(inputEl, boxEl, labelEl, defaultLabel) {
   };
 }
 
+/* ---------- Theme (Light / Dark) ---------- */
+const SUN_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+const MOON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+
+function applyTheme(theme) {
+  const next = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  localStorage.theme = next;
+  const icon = next === 'dark' ? SUN_SVG : MOON_SVG;
+  ['#theme-toggle', '#auth-theme-toggle'].forEach(sel => {
+    const b = $(sel);
+    if (b) b.innerHTML = icon;
+  });
+  document.querySelectorAll('.theme-opt').forEach(b => b.classList.toggle('active', b.dataset.themeOpt === next));
+}
+applyTheme(localStorage.theme || 'dark');
+$('#theme-toggle').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+$('#auth-theme-toggle').onclick = () => applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+
+/* ---------- Spotlight Hover & Password Eye ---------- */
+document.querySelectorAll('.spotlight-card').forEach(card => {
+  card.addEventListener('mousemove', (e) => {
+    const r = card.getBoundingClientRect();
+    card.style.setProperty('--mx', `${e.clientX - r.left}px`);
+    card.style.setProperty('--my', `${e.clientY - r.top}px`);
+  });
+});
+
+document.querySelectorAll('.pw-eye').forEach(btn => {
+  btn.onclick = () => {
+    const inp = btn.previousElementSibling;
+    inp.type = inp.type === 'password' ? 'text' : 'password';
+  };
+});
+
+/* ---------- QR Code Generator & Scanner ---------- */
+async function renderQrCard(container, userId) {
+  try {
+    const data = await api(`/users/${userId}/qr`);
+    container.innerHTML = `
+      <div class="panel qr-card">
+        <h3>Profile QR Code</h3>
+        <img class="qr-img" src="${data.qr}" alt="Profile QR for ${esc(data.name)}">
+        <small style="color:var(--muted)">Scan to open ${esc(data.name)}'s profile (${esc(data.enrollment)})</small>
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap;justify-content:center">
+          <a class="btn sm" href="${data.qr}" download="${esc(data.enrollment)}-qr.png">Download QR</a>
+          <button class="btn ghost sm" id="copy-qr-url" type="button">Copy link</button>
+        </div>
+      </div>
+    `;
+    $('#copy-qr-url', container).onclick = () => copyText(data.url, 'Profile link copied');
+  } catch { /* ignore */ }
+}
+
+function stopQrCamera() {
+  if (qrStream) {
+    qrStream.getTracks().forEach(t => t.stop());
+    qrStream = null;
+  }
+}
+
+async function handleQrResult(rawText) {
+  const txt = (rawText || '').trim();
+  const idMatch = txt.match(/#?\/student\/(\d+)/i) || txt.match(/^(\d+)$/);
+  if (idMatch) {
+    stopQrCamera();
+    closeModal();
+    toast('Batchmate found!');
+    location.hash = '#/student/' + idMatch[1];
+    return true;
+  }
+  // Try enrollment lookup
+  const users = await api('/users?q=' + encodeURIComponent(txt));
+  if (users.length === 1) {
+    stopQrCamera();
+    closeModal();
+    toast(`Found ${users[0].name}`);
+    location.hash = '#/student/' + users[0].id;
+    return true;
+  }
+  return false;
+}
+
+function openQrScanner() {
+  openModalForm('Scan Batchmate QR', `
+    <div class="qr-scanner-box">
+      <video id="qr-video" class="qr-video" playsinline muted></video>
+      <div class="qr-frame"><div class="qr-laser"></div></div>
+    </div>
+    <p id="qr-status" style="font-size:.85rem;color:var(--muted);margin-bottom:.85rem;text-align:center">Point camera at a batchmate's Profile QR code.</p>
+    <div style="display:grid;gap:.75rem">
+      <label class="file-picker" style="justify-content:center">
+        <span>Or upload QR image from gallery</span>
+        <input type="file" id="qr-file-input" accept="image/*">
+      </label>
+      <form id="qr-manual-form" style="display:flex;gap:.5rem">
+        <input name="q" placeholder="Or enter enrollment (e.g. 0187CS...)" style="margin:0">
+        <button class="btn sm" type="submit">Find</button>
+      </form>
+    </div>
+  `);
+
+  const video = $('#qr-video');
+  const statusEl = $('#qr-status');
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let scanning = true;
+
+  if (navigator.mediaDevices?.getUserMedia) {
+    navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(stream => {
+      if ($('#modal').classList.contains('hidden')) { stream.getTracks().forEach(t => t.stop()); return; }
+      qrStream = stream;
+      video.srcObject = stream;
+      video.play();
+
+      const tick = async () => {
+        if (!scanning || $('#modal').classList.contains('hidden')) return;
+        if (video.readyState === video.HAVE_ENOUGH_DATA && window.jsQR) {
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+          const code = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+          if (code?.data) {
+            scanning = false;
+            const ok = await handleQrResult(code.data);
+            if (!ok) {
+              statusEl.textContent = 'Not a valid SISTEC Connect profile QR. Try again.';
+              scanning = true;
+            }
+            return;
+          }
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }).catch(() => {
+      statusEl.textContent = 'Camera unavailable or permission denied. Upload a QR image or search enrollment below.';
+    });
+  } else {
+    statusEl.textContent = 'Camera not supported in this browser. Upload a QR image below.';
+  }
+
+  $('#qr-file-input').onchange = (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const img = new Image();
+    img.onload = async () => {
+      canvas.width = img.width;
+      canvas.height = img.height;
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const code = window.jsQR ? window.jsQR(data.data, data.width, data.height) : null;
+      if (!code?.data || !(await handleQrResult(code.data))) {
+        toast('Could not find a valid batchmate QR in that image.');
+      }
+    };
+    img.src = URL.createObjectURL(f);
+  };
+
+  $('#qr-manual-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const q = e.target.q.value.trim();
+    if (!q) return;
+    if (!(await handleQrResult(q))) toast('No matching student found.');
+  };
+}
+$('#nav-scan-qr').onclick = openQrScanner;
+
 /* ---------- Shared Grid Renderers ---------- */
 function renderStoriesGrid(container, stories, { emptyText = 'No stories yet.', isStory = true, onDelete = null, onRefresh = null } = {}) {
   container.innerHTML = stories.length ? `
@@ -121,9 +291,7 @@ function renderEventCards(container, events, emptyText = 'No events found.') {
     </div>
   ` : `<div class="empty">${emptyText}</div>`;
 
-  container.querySelectorAll('.event').forEach(b => {
-    b.onclick = () => { location.hash = '#/event/' + b.dataset.code; };
-  });
+  container.querySelectorAll('.event').forEach(b => { b.onclick = () => { location.hash = '#/event/' + b.dataset.code; }; });
 }
 
 /* ---------- Lightbox Viewer ---------- */
@@ -133,8 +301,7 @@ async function renderViewer() {
   if (!item) return closeViewer();
 
   const canDelete = onDelete && me && Number(item.user_id) === Number(me.id);
-  const subtitle = [item.name, item.caption, item.created_at ? timeAgo(item.created_at) : '']
-    .filter(Boolean).map(esc).join(' • ');
+  const subtitle = [item.name, item.caption, item.created_at ? timeAgo(item.created_at) : ''].filter(Boolean).map(esc).join(' • ');
 
   $('#viewer-body').innerHTML = `
     ${mediaTag(item, true)}
@@ -157,8 +324,7 @@ async function renderViewer() {
 
   if (canDelete) {
     $('#viewer-delete').onclick = async () => {
-      try { await onDelete(item); closeViewer(); }
-      catch (err) { toast(err.message); }
+      try { await onDelete(item); closeViewer(); } catch (err) { toast(err.message); }
     };
   }
 
@@ -210,11 +376,7 @@ function openViewer(items, index = 0, opts = {}) {
   $('#viewer').classList.remove('hidden');
 }
 
-function closeViewer() {
-  $('#viewer').classList.add('hidden');
-  $('#viewer-body').innerHTML = '';
-}
-
+function closeViewer() { $('#viewer').classList.add('hidden'); $('#viewer-body').innerHTML = ''; }
 $('#viewer-close').onclick = closeViewer;
 $('#viewer').onclick = (e) => { if (e.target.id === 'viewer') closeViewer(); };
 $('#viewer-prev').onclick = () => { viewerState.index = (viewerState.index - 1 + viewerState.items.length) % viewerState.items.length; renderViewer(); };
@@ -240,7 +402,7 @@ function openModalForm(title, html, onSubmit) {
     };
   }
 }
-function closeModal() { $('#modal').classList.add('hidden'); $('#modal-body').innerHTML = ''; }
+function closeModal() { stopQrCamera(); $('#modal').classList.add('hidden'); $('#modal-body').innerHTML = ''; }
 $('#modal-close').onclick = closeModal;
 $('#modal').onclick = (e) => { if (e.target.id === 'modal') closeModal(); };
 
@@ -259,9 +421,8 @@ $('#tab-register').onclick = () => showAuth('register');
 
 async function submitAuth(e, path) {
   e.preventDefault();
-  const btn = e.target.querySelector('button[type="submit"]');
   try {
-    await withBusy(btn, 'Please wait...', async () => {
+    await withBusy(e.target.querySelector('button[type="submit"]'), 'Please wait...', async () => {
       const data = await api(path, { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
       localStorage.token = data.token;
       me = data.user;
@@ -273,12 +434,7 @@ async function submitAuth(e, path) {
 $('#login-form').onsubmit = (e) => submitAuth(e, '/auth/login');
 $('#register-form').onsubmit = (e) => submitAuth(e, '/auth/register');
 
-function logout() {
-  localStorage.removeItem('token');
-  me = null;
-  location.hash = '';
-  boot();
-}
+function logout() { localStorage.removeItem('token'); me = null; location.hash = ''; boot(); }
 $('#logout').onclick = logout;
 
 /* ---------- Views ---------- */
@@ -303,66 +459,30 @@ async function feedView() {
       </div>
     </div>
 
-    <div class="feed-layout">
-      <div>
-        <form id="post-form" class="panel feed-composer">
-          <textarea name="body" placeholder="Share an update, club announcement, or question with campus..." maxlength="600"></textarea>
-          <div id="post-preview" class="preview-box hidden"></div>
-          <div class="feed-composer-bar">
-            <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
-              <select name="category" aria-label="Post category">
-                ${categories.slice(1).map(c => `<option>${esc(c)}</option>`).join('')}
-              </select>
-              <label class="file-picker" style="padding:.48rem .85rem">
-                <span id="post-file-label">+ Photo / Video</span>
-                <input type="file" name="file" accept="image/*,video/*">
-              </label>
-            </div>
-            <button class="btn accent" type="submit">Publish post</button>
-          </div>
-        </form>
-
-        <div class="pills" id="cat-pills">
-          ${categories.map(c => `<button type="button" class="pill ${c === 'All' ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
+    <form id="post-form" class="panel feed-composer">
+      <textarea name="body" placeholder="Share an update, club announcement, or question with campus..." maxlength="600"></textarea>
+      <div id="post-preview" class="preview-box hidden"></div>
+      <div class="feed-composer-bar">
+        <div style="display:flex;gap:.6rem;align-items:center;flex-wrap:wrap">
+          <select name="category" aria-label="Post category">
+            ${categories.slice(1).map(c => `<option>${esc(c)}</option>`).join('')}
+          </select>
+          <label class="file-picker" style="padding:.48rem .85rem">
+            <span id="post-file-label">+ Photo / Video</span>
+            <input type="file" name="file" accept="image/*,video/*">
+          </label>
         </div>
-
-        <div id="post-list-wrap"></div>
+        <button class="btn accent" type="submit">Publish post</button>
       </div>
+    </form>
 
-      <aside class="feed-sidebar">
-        <div class="side-card">
-          <div class="student-top">
-            ${avatar(me, 'avatar-sm')}
-            <div>
-              <h3>${esc(me.name)}</h3>
-              <small>${esc([me.branch, me.year ? me.year + ' Yr' : ''].filter(Boolean).join(' • '))}</small>
-            </div>
-          </div>
-          <div class="quick-actions">
-            <a href="#/stories" class="quick-link"><span>Post a 24h Story</span><span>&rarr;</span></a>
-            <a href="#/events" class="quick-link"><span>Open Event Code</span><span>&rarr;</span></a>
-            <a href="#/students" class="quick-link"><span>Find Classmates</span><span>&rarr;</span></a>
-          </div>
-        </div>
-
-        <div class="side-card">
-          <h3>Recent Events</h3>
-          ${events.length ? `
-            <div class="mini-events">
-              ${events.slice(0, 4).map(ev => `
-                <button class="mini-event" data-ecode="${esc(ev.code)}" type="button">
-                  <div><b>${esc(ev.title)}</b><small>${ev.media_count} item${ev.media_count === 1 ? '' : 's'}</small></div>
-                  <span class="code">${esc(ev.code)}</span>
-                </button>
-              `).join('')}
-            </div>
-          ` : `<p style="font-size:.85rem;color:var(--muted)">No events yet.</p>`}
-        </div>
-      </aside>
+    <div class="pills" id="cat-pills">
+      ${categories.map(c => `<button type="button" class="pill ${c === 'All' ? 'active' : ''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}
     </div>
+
+    <div id="post-list-wrap"></div>
   `;
 
-  view.querySelectorAll('.mini-event').forEach(b => { b.onclick = () => { location.hash = '#/event/' + b.dataset.ecode; }; });
   bindPreview($('#post-form input[type="file"]'), $('#post-preview'), $('#post-file-label'), '+ Photo / Video');
 
   const renderPosts = (posts) => {
@@ -444,10 +564,7 @@ async function feedView() {
 async function storiesView() {
   const stories = await api('/stories');
   view.innerHTML = `
-    <div class="head">
-      <div><h2>Today on campus</h2><p class="sub">24-hour photo &amp; video stories. Tap any story to like or comment.</p></div>
-    </div>
-
+    <div class="head"><div><h2>Today on campus</h2><p class="sub">24-hour photo &amp; video stories. Tap any story to like or comment.</p></div></div>
     <form id="story-form" class="panel composer">
       <label class="file-picker">
         <span id="story-file-label">Choose photo / video</span>
@@ -457,7 +574,6 @@ async function storiesView() {
       <button class="btn accent" type="submit">Post story</button>
       <div id="story-preview" class="preview-box hidden" style="flex-basis:100%"></div>
     </form>
-
     <div id="stories-grid-wrap"></div>
   `;
 
@@ -475,8 +591,7 @@ async function storiesView() {
     try {
       await withBusy(e.target.querySelector('button[type="submit"]'), 'Posting...', async () => {
         await api('/stories', { method: 'POST', form: new FormData(e.target) });
-        toast('Story posted');
-        storiesView();
+        toast('Story posted'); storiesView();
       });
     } catch (err) { toast(err.message); }
   };
@@ -486,12 +601,10 @@ async function eventsView() {
   const events = await api('/events');
   view.innerHTML = `
     <div class="head"><div><h2>Campus Events</h2><p class="sub">Enter a 6-character event code or create a shared gallery.</p></div></div>
-
     <form id="join-form" class="join-box">
       <input name="code" placeholder="Enter event code (e.g. A3F9C1)" maxlength="8" required>
       <button class="btn" type="submit">Open event</button>
     </form>
-
     <details class="panel" style="margin-bottom:1.4rem">
       <summary style="cursor:pointer"><b>+ Create a new event gallery</b></summary>
       <form id="event-form" style="margin-top:1rem;max-width:460px">
@@ -501,7 +614,6 @@ async function eventsView() {
         <button class="btn" type="submit">Create and get code</button>
       </form>
     </details>
-
     <div class="toolbar"><input id="event-search" class="search-input" placeholder="Search events by title, creator, or code..."></div>
     <div id="event-list-wrap"></div>
   `;
@@ -546,9 +658,7 @@ async function eventDetail(code) {
             ${isCreator ? `<button id="delete-event" class="btn danger sm" type="button">Delete event</button>` : ''}
           </div>
           <h2 style="margin-top:.6rem">${esc(ev.title)}</h2>
-          <p class="sub" style="margin-bottom:0">
-            ${ev.description ? esc(ev.description) + ' &middot; ' : ''}${ev.event_date ? esc(ev.event_date) + ' &middot; ' : ''}Hosted by ${esc(ev.creator || 'Student')}
-          </p>
+          <p class="sub" style="margin-bottom:0">${ev.description ? esc(ev.description) + ' &middot; ' : ''}${ev.event_date ? esc(ev.event_date) + ' &middot; ' : ''}Hosted by ${esc(ev.creator || 'Student')}</p>
         </div>
       </div>
 
@@ -590,8 +700,7 @@ async function eventDetail(code) {
     view.querySelectorAll('.item').forEach(el => {
       el.onclick = () => openViewer(media, Number(el.dataset.i), async (item) => {
         await api(`/events/media/${item.id}`, { method: 'DELETE' });
-        toast('Media removed');
-        eventDetail(ev.code);
+        toast('Media removed'); eventDetail(ev.code);
       });
     });
 
@@ -612,7 +721,10 @@ async function eventDetail(code) {
 
 async function studentsView() {
   view.innerHTML = `
-    <div class="head"><div><h2>Campus Directory</h2><p class="sub">Discover SISTEC students by branch, year, or name.</p></div></div>
+    <div class="head">
+      <div><h2>Campus Directory</h2><p class="sub">Find batchmates by branch, year, name, or scan their Profile QR.</p></div>
+      <button id="open-qr-btn" class="btn accent" type="button">Scan Batchmate QR</button>
+    </div>
     <div class="toolbar">
       <input id="stu-q" class="search-input" placeholder="Search name, enrollment, or bio...">
       <select id="stu-branch">
@@ -626,6 +738,8 @@ async function studentsView() {
     </div>
     <div id="student-results"></div>
   `;
+
+  $('#open-qr-btn').onclick = openQrScanner;
 
   async function loadStudents() {
     const params = new URLSearchParams({ q: $('#stu-q').value, branch: $('#stu-branch').value, year: $('#stu-year').value });
@@ -663,15 +777,18 @@ async function studentDetailView(id) {
     const { user: u, stories, events } = await api('/users/' + id);
     view.innerHTML = `
       <a href="#/students" class="link">&larr; All students</a>
-      <div class="panel" style="margin-top:.8rem">
-        <div class="profile">
-          ${avatar(u)}
-          <div>
-            <h2>${esc(u.name)}</h2>
-            <p class="sub" style="margin-bottom:.4rem">${esc(u.enrollment)} &middot; ${esc(u.branch || '')} &middot; ${esc(u.year || '')} Year</p>
-            <p>${esc(u.bio) || 'No bio added yet.'}</p>
+      <div class="profile-grid" style="margin-top:.8rem">
+        <div class="panel">
+          <div class="profile">
+            ${avatar(u)}
+            <div>
+              <h2>${esc(u.name)}</h2>
+              <p class="sub" style="margin-bottom:.4rem">${esc(u.enrollment)} &middot; ${esc(u.branch || '')} &middot; ${esc(u.year || '')} Year</p>
+              <p>${esc(u.bio) || 'No bio added yet.'}</p>
+            </div>
           </div>
         </div>
+        <div id="student-qr-wrap"></div>
       </div>
 
       <h3 style="margin:1.6rem 0 .8rem">Active Stories (${stories.length})</h3>
@@ -679,6 +796,7 @@ async function studentDetailView(id) {
       <h3 style="margin:1.6rem 0 .8rem">Events Created (${events.length})</h3>
       <div id="stu-events"></div>
     `;
+    renderQrCard($('#student-qr-wrap'), u.id);
     renderStoriesGrid($('#stu-stories'), stories, { emptyText: 'No active stories in the last 24 hours.' });
     renderEventCards($('#stu-events'), events, 'No events created yet.');
   } catch (err) {
@@ -687,29 +805,51 @@ async function studentDetailView(id) {
 }
 
 function profileView() {
+  const curTheme = document.documentElement.dataset.theme || 'dark';
   view.innerHTML = `
-    <div class="panel">
-      <div class="profile">
-        <div id="profile-avatar-wrap">${avatar(me)}</div>
-        <div>
-          <h2>${esc(me.name)}</h2>
-          <p class="sub" style="margin-bottom:.4rem">${esc(me.enrollment)} &middot; ${esc(me.branch || '')} &middot; ${esc(me.year || '')} Year</p>
-          <p>${esc(me.bio) || 'Add a short bio below so classmates know what you are into.'}</p>
+    <div class="profile-grid">
+      <div class="panel">
+        <div class="profile">
+          <div id="profile-avatar-wrap">${avatar(me)}</div>
+          <div>
+            <h2>${esc(me.name)}</h2>
+            <p class="sub" style="margin-bottom:.4rem">${esc(me.enrollment)} &middot; ${esc(me.branch || '')} &middot; ${esc(me.year || '')} Year</p>
+            <p>${esc(me.bio) || 'Add a short bio below so classmates know what you are into.'}</p>
+          </div>
         </div>
+
+        <form id="profile-form" class="profile-form">
+          <label>Full name<input name="name" value="${esc(me.name)}" required></label>
+          <div class="row">
+            <label>Branch<input name="branch" value="${esc(me.branch || '')}"></label>
+            <label>Year<input name="year" value="${esc(me.year || '')}"></label>
+          </div>
+          <label>Bio<textarea name="bio" rows="3" maxlength="200">${esc(me.bio || '')}</textarea></label>
+          <label>Update profile photo<input type="file" name="avatar" accept="image/*"></label>
+          <button class="btn" type="submit">Save profile</button>
+        </form>
       </div>
 
-      <form id="profile-form" class="profile-form">
-        <label>Full name<input name="name" value="${esc(me.name)}" required></label>
-        <div class="row">
-          <label>Branch<input name="branch" value="${esc(me.branch || '')}"></label>
-          <label>Year<input name="year" value="${esc(me.year || '')}"></label>
+      <div style="display:grid;gap:1.2rem">
+        <div id="my-qr-wrap"></div>
+
+        <div class="panel">
+          <h3>Appearance</h3>
+          <p style="font-size:.86rem;color:var(--muted);margin-top:.2rem">Switch between Light and Dark theme anytime.</p>
+          <div class="theme-switcher">
+            <button type="button" class="theme-opt ${curTheme === 'light' ? 'active' : ''}" data-theme-opt="light">${SUN_SVG} Light</button>
+            <button type="button" class="theme-opt ${curTheme === 'dark' ? 'active' : ''}" data-theme-opt="dark">${MOON_SVG} Dark</button>
+          </div>
         </div>
-        <label>Bio<textarea name="bio" rows="3" maxlength="200">${esc(me.bio || '')}</textarea></label>
-        <label>Update profile photo<input type="file" name="avatar" accept="image/*"></label>
-        <button class="btn" type="submit">Save profile</button>
-      </form>
+      </div>
     </div>
   `;
+
+  renderQrCard($('#my-qr-wrap'), me.id);
+
+  view.querySelectorAll('.theme-opt').forEach(b => {
+    b.onclick = () => applyTheme(b.dataset.themeOpt);
+  });
 
   $('#profile-form input[name="avatar"]').onchange = (e) => {
     const f = e.target.files[0];
@@ -738,20 +878,17 @@ async function adminView() {
 
   view.innerHTML = `
     <div class="head"><div><h2>Admin Control Panel</h2><p class="sub">Manage all students, posts, stories, and campus events.</p></div></div>
-
     <div class="admin-stats">
       <div class="stat-card"><small>Total Users (${stats.admins} Admin)</small><strong>${stats.users}</strong></div>
       <div class="stat-card"><small>Campus Feed Posts</small><strong>${stats.posts}</strong></div>
       <div class="stat-card"><small>Stories (${stats.activeStories} Active 24h)</small><strong>${stats.stories}</strong></div>
       <div class="stat-card"><small>Events (${stats.eventMedia} Media)</small><strong>${stats.events}</strong></div>
     </div>
-
     <div class="pills" id="admin-tabs">
       ${['users', 'posts', 'stories', 'events'].map(t =>
         `<button type="button" class="pill ${t === 'users' ? 'active' : ''}" data-tab="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`
       ).join('')}
     </div>
-
     <div id="admin-content"></div>
   `;
 
@@ -759,10 +896,7 @@ async function adminView() {
     const box = $('#admin-content');
     if (tab === 'users') {
       const users = await api('/admin/users');
-      box.innerHTML = `
-        <div class="toolbar"><input id="adm-user-q" class="search-input" placeholder="Search users by name, enrollment, or email..."></div>
-        <div id="adm-users-list" class="admin-list"></div>
-      `;
+      box.innerHTML = `<div class="toolbar"><input id="adm-user-q" class="search-input" placeholder="Search users by name, enrollment, or email..."></div><div id="adm-users-list" class="admin-list"></div>`;
       const drawUsers = (q = '') => {
         const s = q.trim().toLowerCase();
         const filtered = users.filter(u => !s || u.name.toLowerCase().includes(s) || u.enrollment.toLowerCase().includes(s) || u.email.toLowerCase().includes(s));
@@ -790,10 +924,7 @@ async function adminView() {
                 <label>Name<input name="name" value="${esc(u.name)}" required></label>
                 <div class="row">
                   <label>Enrollment<input name="enrollment" value="${esc(u.enrollment)}" required></label>
-                  <label>Role<select name="role">
-                    <option value="student" ${u.role === 'student' ? 'selected' : ''}>Student</option>
-                    <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
-                  </select></label>
+                  <label>Role<select name="role"><option value="student" ${u.role === 'student' ? 'selected' : ''}>Student</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></label>
                 </div>
                 <label>Email<input name="email" type="email" value="${esc(u.email)}" required></label>
                 <div class="row">
@@ -807,9 +938,7 @@ async function adminView() {
             `, async (body) => {
               await api(`/admin/users/${u.id}`, { method: 'PUT', body });
               if (Number(u.id) === Number(me.id)) { me = await api('/auth/me'); renderNav(); }
-              toast('User updated');
-              closeModal();
-              adminView();
+              toast('User updated'); closeModal(); adminView();
             });
           };
         });
@@ -830,15 +959,9 @@ async function adminView() {
         <div class="admin-row">
           <div class="admin-row-info">
             ${p.file ? (p.type === 'video' ? `<video class="admin-thumb" src="${esc(p.file)}" muted></video>` : `<img class="admin-thumb" src="${esc(p.file)}" alt="">`) : ''}
-            <div>
-              <b>${esc(p.name)} <span class="badge cat-${esc(p.category.split(' ')[0])}">${esc(p.category)}</span></b>
-              <small>${esc(p.body || '(Media only)')} &middot; &#10084; ${p.like_count}</small>
-            </div>
+            <div><b>${esc(p.name)} <span class="badge cat-${esc(p.category.split(' ')[0])}">${esc(p.category)}</span></b><small>${esc(p.body || '(Media only)')} &middot; &#10084; ${p.like_count}</small></div>
           </div>
-          <div class="admin-actions">
-            <button class="btn ghost sm" data-edit-post="${p.id}" type="button">Edit</button>
-            <button class="btn danger sm" data-del-post="${p.id}" type="button">Delete</button>
-          </div>
+          <div class="admin-actions"><button class="btn ghost sm" data-edit-post="${p.id}" type="button">Edit</button><button class="btn danger sm" data-del-post="${p.id}" type="button">Delete</button></div>
         </div>
       `).join('') || `<div class="empty">No posts yet.</div>`}</div>`;
 
@@ -847,25 +970,15 @@ async function adminView() {
           const p = posts.find(x => x.id === Number(btn.dataset.editPost));
           openModalForm('Edit Post', `
             <form>
-              <label>Category<select name="category">
-                ${['General', 'Club', 'Hackathon', 'Placement', 'Lost & Found'].map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}
-              </select></label>
+              <label>Category<select name="category">${['General', 'Club', 'Hackathon', 'Placement', 'Lost & Found'].map(c => `<option ${p.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
               <label>Body<textarea name="body" rows="4" maxlength="600">${esc(p.body)}</textarea></label>
               <button class="btn" type="submit" style="width:100%">Save Post</button>
             </form>
-          `, async (body) => {
-            await api(`/admin/posts/${p.id}`, { method: 'PUT', body });
-            toast('Post updated'); closeModal(); renderTab();
-          });
+          `, async (body) => { await api(`/admin/posts/${p.id}`, { method: 'PUT', body }); toast('Post updated'); closeModal(); renderTab(); });
         };
       });
-
       box.querySelectorAll('[data-del-post]').forEach(btn => {
-        btn.onclick = async () => {
-          if (!confirm('Delete this post?')) return;
-          try { await api(`/admin/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); toast('Post deleted'); renderTab(); }
-          catch (err) { toast(err.message); }
-        };
+        btn.onclick = async () => { if (confirm('Delete this post?')) { await api(`/admin/posts/${btn.dataset.delPost}`, { method: 'DELETE' }); toast('Post deleted'); renderTab(); } };
       });
     } else if (tab === 'stories') {
       const stories = await api('/admin/stories');
@@ -873,53 +986,28 @@ async function adminView() {
         <div class="admin-row">
           <div class="admin-row-info">
             ${s.type === 'video' ? `<video class="admin-thumb" src="${esc(s.file)}" muted></video>` : `<img class="admin-thumb" src="${esc(s.file)}" alt="">`}
-            <div>
-              <b>${esc(s.name)} <span class="badge ${s.is_active ? '' : 'amber'}">${s.is_active ? 'Active' : 'Expired'}</span></b>
-              <small>${esc(s.caption || '(No caption)')} &middot; &#10084; ${s.like_count} &middot; &#128172; ${s.comment_count}</small>
-            </div>
+            <div><b>${esc(s.name)} <span class="badge ${s.is_active ? '' : 'amber'}">${s.is_active ? 'Active' : 'Expired'}</span></b><small>${esc(s.caption || '(No caption)')} &middot; &#10084; ${s.like_count} &middot; &#128172; ${s.comment_count}</small></div>
           </div>
-          <div class="admin-actions">
-            <button class="btn ghost sm" data-edit-story="${s.id}" type="button">Edit</button>
-            <button class="btn danger sm" data-del-story="${s.id}" type="button">Delete</button>
-          </div>
+          <div class="admin-actions"><button class="btn ghost sm" data-edit-story="${s.id}" type="button">Edit</button><button class="btn danger sm" data-del-story="${s.id}" type="button">Delete</button></div>
         </div>
       `).join('') || `<div class="empty">No stories yet.</div>`}</div>`;
 
       box.querySelectorAll('[data-edit-story]').forEach(btn => {
         btn.onclick = () => {
           const s = stories.find(x => x.id === Number(btn.dataset.editStory));
-          openModalForm('Edit Story Caption', `
-            <form>
-              <label>Caption<input name="caption" value="${esc(s.caption || '')}" maxlength="200"></label>
-              <button class="btn" type="submit" style="width:100%">Save Story</button>
-            </form>
-          `, async (body) => {
-            await api(`/admin/stories/${s.id}`, { method: 'PUT', body });
-            toast('Story updated'); closeModal(); renderTab();
-          });
+          openModalForm('Edit Story Caption', `<form><label>Caption<input name="caption" value="${esc(s.caption || '')}" maxlength="200"></label><button class="btn" type="submit" style="width:100%">Save Story</button></form>`,
+            async (body) => { await api(`/admin/stories/${s.id}`, { method: 'PUT', body }); toast('Story updated'); closeModal(); renderTab(); });
         };
       });
-
       box.querySelectorAll('[data-del-story]').forEach(btn => {
-        btn.onclick = async () => {
-          if (!confirm('Delete this story permanently?')) return;
-          try { await api(`/admin/stories/${btn.dataset.delStory}`, { method: 'DELETE' }); toast('Story deleted'); renderTab(); }
-          catch (err) { toast(err.message); }
-        };
+        btn.onclick = async () => { if (confirm('Delete this story permanently?')) { await api(`/admin/stories/${btn.dataset.delStory}`, { method: 'DELETE' }); toast('Story deleted'); renderTab(); } };
       });
     } else if (tab === 'events') {
       const events = await api('/admin/events');
       box.innerHTML = `<div class="admin-list">${events.map(ev => `
         <div class="admin-row">
-          <div class="admin-row-info">
-            <span class="code">${esc(ev.code)}</span>
-            <div><b>${esc(ev.title)}</b><small>By ${esc(ev.creator)} &middot; ${ev.event_date || 'No date'} &middot; ${ev.media_count} media</small></div>
-          </div>
-          <div class="admin-actions">
-            <a class="btn ghost sm" href="#/event/${esc(ev.code)}">Open</a>
-            <button class="btn ghost sm" data-edit-ev="${ev.id}" type="button">Edit</button>
-            <button class="btn danger sm" data-del-ev="${ev.id}" type="button">Delete</button>
-          </div>
+          <div class="admin-row-info"><span class="code">${esc(ev.code)}</span><div><b>${esc(ev.title)}</b><small>By ${esc(ev.creator)} &middot; ${ev.event_date || 'No date'} &middot; ${ev.media_count} media</small></div></div>
+          <div class="admin-actions"><a class="btn ghost sm" href="#/event/${esc(ev.code)}">Open</a><button class="btn ghost sm" data-edit-ev="${ev.id}" type="button">Edit</button><button class="btn danger sm" data-del-ev="${ev.id}" type="button">Delete</button></div>
         </div>
       `).join('') || `<div class="empty">No events yet.</div>`}</div>`;
 
@@ -929,37 +1017,21 @@ async function adminView() {
           openModalForm('Edit Event', `
             <form>
               <label>Title<input name="title" value="${esc(ev.title)}" required></label>
-              <div class="row">
-                <label>Code<input name="code" value="${esc(ev.code)}" maxlength="8" required></label>
-                <label>Date<input name="event_date" type="date" value="${esc(ev.event_date || '')}"></label>
-              </div>
+              <div class="row"><label>Code<input name="code" value="${esc(ev.code)}" maxlength="8" required></label><label>Date<input name="event_date" type="date" value="${esc(ev.event_date || '')}"></label></div>
               <label>Description<textarea name="description" rows="2">${esc(ev.description || '')}</textarea></label>
               <button class="btn" type="submit" style="width:100%">Save Event</button>
             </form>
-          `, async (body) => {
-            await api(`/admin/events/${ev.id}`, { method: 'PUT', body });
-            toast('Event updated'); closeModal(); renderTab();
-          });
+          `, async (body) => { await api(`/admin/events/${ev.id}`, { method: 'PUT', body }); toast('Event updated'); closeModal(); renderTab(); });
         };
       });
-
       box.querySelectorAll('[data-del-ev]').forEach(btn => {
-        btn.onclick = async () => {
-          if (!confirm('Delete this event and all its media?')) return;
-          try { await api(`/admin/events/${btn.dataset.delEv}`, { method: 'DELETE' }); toast('Event deleted'); renderTab(); }
-          catch (err) { toast(err.message); }
-        };
+        btn.onclick = async () => { if (confirm('Delete this event and all its media?')) { await api(`/admin/events/${btn.dataset.delEv}`, { method: 'DELETE' }); toast('Event deleted'); renderTab(); } };
       });
     }
   }
 
   $('#admin-tabs').querySelectorAll('.pill').forEach(p => {
-    p.onclick = () => {
-      $('#admin-tabs').querySelectorAll('.pill').forEach(x => x.classList.remove('active'));
-      p.classList.add('active');
-      tab = p.dataset.tab;
-      renderTab();
-    };
+    p.onclick = () => { $('#admin-tabs').querySelectorAll('.pill').forEach(x => x.classList.remove('active')); p.classList.add('active'); tab = p.dataset.tab; renderTab(); };
   });
 
   await renderTab();
@@ -1003,9 +1075,7 @@ async function route() {
     else if (page === 'profile') profileView();
     else if (page === 'admin') await adminView();
     else await feedView();
-  } catch (err) {
-    toast(err.message);
-  }
+  } catch (err) { toast(err.message); }
 }
 window.addEventListener('hashchange', route);
 
@@ -1015,10 +1085,7 @@ async function boot() {
   }
   $('#auth').classList.toggle('hidden', !!me);
   $('#app').classList.toggle('hidden', !me);
-  if (me) {
-    renderNav();
-    route();
-  }
+  if (me) { renderNav(); route(); }
 }
 
 boot();

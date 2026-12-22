@@ -1,4 +1,5 @@
 const router = require('express').Router();
+const QRCode = require('qrcode');
 const db = require('../db');
 const { requireAuth } = require('../middleware/auth');
 
@@ -37,6 +38,19 @@ router.get('/:id', requireAuth, (req, res) => {
     ORDER BY e.created_at DESC
   `).all(user.id);
   res.json({ user, stories, events });
+});
+
+router.get('/:id/qr', requireAuth, async (req, res) => {
+  const user = db.prepare(`SELECT id, name, enrollment FROM users WHERE id = ?`).get(req.params.id);
+  if (!user) return res.status(404).json({ error: 'Student not found.' });
+  const origin = `${req.protocol}://${req.get('host')}`;
+  const payload = `${origin}/#/student/${user.id}`;
+  const dataUrl = await QRCode.toDataURL(payload, {
+    width: 320,
+    margin: 2,
+    color: { dark: '#0b4f58', light: '#ffffff' }
+  });
+  res.json({ qr: dataUrl, url: payload, enrollment: user.enrollment, name: user.name });
 });
 
 module.exports = router;
