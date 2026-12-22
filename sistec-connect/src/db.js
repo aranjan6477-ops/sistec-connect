@@ -1,7 +1,9 @@
 const path = require('path');
 const fs = require('fs');
 
-const usePg = Boolean(process.env.DATABASE_URL);
+const dbUrl = process.env.MYSQL_URL || process.env.DATABASE_URL || '';
+const useMysql = Boolean(process.env.MYSQL_URL || process.env.MYSQL_HOST || /^mysql:/i.test(dbUrl));
+const usePg = !useMysql && Boolean(process.env.DATABASE_URL);
 
 const SCHEMA_SQLITE = `
 CREATE TABLE IF NOT EXISTS users (
@@ -139,7 +141,94 @@ CREATE TABLE IF NOT EXISTS media_files (
 );
 `;
 
+const SCHEMA_MYSQL = [
+  `CREATE TABLE IF NOT EXISTS users (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    enrollment VARCHAR(64) NOT NULL UNIQUE,
+    email VARCHAR(190) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    branch VARCHAR(64),
+    year VARCHAR(32),
+    bio TEXT,
+    avatar VARCHAR(255),
+    role VARCHAR(32) NOT NULL DEFAULT 'student',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE TABLE IF NOT EXISTS stories (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    file VARCHAR(255) NOT NULL,
+    type VARCHAR(32) NOT NULL,
+    caption VARCHAR(255) DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS events (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    code VARCHAR(16) NOT NULL UNIQUE,
+    title VARCHAR(200) NOT NULL,
+    description TEXT,
+    event_date VARCHAR(32),
+    created_by INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS event_media (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    event_id INT NOT NULL,
+    user_id INT NOT NULL,
+    file VARCHAR(255) NOT NULL,
+    type VARCHAR(32) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (event_id) REFERENCES events(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS story_likes (
+    story_id INT NOT NULL,
+    user_id INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (story_id, user_id),
+    FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS story_comments (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    story_id INT NOT NULL,
+    user_id INT NOT NULL,
+    body VARCHAR(350) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (story_id) REFERENCES stories(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS posts (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    category VARCHAR(64) NOT NULL DEFAULT 'General',
+    body TEXT NOT NULL,
+    file VARCHAR(255),
+    type VARCHAR(32),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS post_likes (
+    post_id INT NOT NULL,
+    user_id INT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (post_id, user_id),
+    FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS media_files (
+    filename VARCHAR(255) PRIMARY KEY,
+    mime VARCHAR(120) NOT NULL,
+    data LONGBLOB NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  )`
+];
+
 let pool = null;
+let mysqlPool = null;
 let sqlite = null;
 
 function toPgSql(sql) {
@@ -149,9 +238,29 @@ function toPgSql(sql) {
 
 const db = {
   isPg: usePg,
+  isMysql: useMysql,
 
   async init() {
-    if (usePg) {
+    if (useMysql) {
+      const mysql = require('mysql2/promise');
+      const connStr = process.env.MYSQL_URL || (/^mysql:/i.test(dbUrl) ? dbUrl : '');
+      mysqlPool = connStr
+        ? mysql.createPool(connStr)
+        : mysql.createPool({
+            host: process.env.MYSQL_HOST || 'localhost',
+            port: Number(process.env.MYSQL_PORT || 3306),
+            user: process.env.MYSQL_USER || 'root',
+            password: process.env.MYSQL_PASSWORD || '',
+            database: process.env.MYSQL_DATABASE || 'sistec_connect'
+          });
+      for (const stmt of SCHEMA_MYSQL) await mysqlPool.query(stmt);
+      try { await mysqlPool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'student'"); } catch {}
+      const hasAdmin = await db.get("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
+      if (!hasAdmin) {
+        await mysqlPool.query("UPDATE users SET role = 'admin' WHERE id = (SELECT id FROM (SELECT MIN(id) AS id FROM users) t)");
+      }
+      console.log('Connected to MySQL database.');
+    } else if (usePg) {
       const { Pool } = require('pg');
       pool = new Pool({
         connectionString: process.env.DATABASE_URL,
@@ -179,6 +288,10 @@ const db = {
   },
 
   async get(sql, params = []) {
+    if (useMysql) {
+      const [rows] = await mysqlPool.query(sql, params);
+      return rows[0];
+    }
     if (usePg) {
       const res = await pool.query(toPgSql(sql), params);
       return res.rows[0];
@@ -187,6 +300,10 @@ const db = {
   },
 
   async all(sql, params = []) {
+    if (useMysql) {
+      const [rows] = await mysqlPool.query(sql, params);
+      return rows;
+    }
     if (usePg) {
       const res = await pool.query(toPgSql(sql), params);
       return res.rows;
@@ -195,6 +312,10 @@ const db = {
   },
 
   async run(sql, params = []) {
+    if (useMysql) {
+      const [res] = await mysqlPool.query(sql, params);
+      return { lastInsertRowid: res.insertId ?? null, changes: res.affectedRows ?? 0 };
+    }
     if (usePg) {
       let pgSql = toPgSql(sql).trim();
       const hasReturningId = /^INSERT\s+INTO\s+(users|stories|events|event_media|story_comments|posts)\b/i.test(pgSql)
@@ -211,11 +332,18 @@ const db = {
     if (!file) return null;
     try {
       const buf = fs.readFileSync(file.path);
-      await db.run(
-        'INSERT INTO media_files (filename, mime, data) VALUES (?, ?, ?) ON CONFLICT (filename) DO NOTHING',
-        [file.filename, file.mimetype || 'application/octet-stream', buf]
-      );
-    } catch { /* ignore if too large or already saved */ }
+      if (useMysql) {
+        await db.run(
+          'INSERT IGNORE INTO media_files (filename, mime, data) VALUES (?, ?, ?)',
+          [file.filename, file.mimetype || 'application/octet-stream', buf]
+        );
+      } else {
+        await db.run(
+          'INSERT INTO media_files (filename, mime, data) VALUES (?, ?, ?) ON CONFLICT (filename) DO NOTHING',
+          [file.filename, file.mimetype || 'application/octet-stream', buf]
+        );
+      }
+    } catch { /* ignore */ }
     return '/uploads/' + file.filename;
   },
 
