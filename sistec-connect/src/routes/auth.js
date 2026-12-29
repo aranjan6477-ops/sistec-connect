@@ -88,6 +88,7 @@ router.put('/me', requireAuth, upload.single('avatar'), async (req, res, next) =
     const cur = await db.get('SELECT * FROM users WHERE id=?', [req.userId]);
     if (!cur) return res.status(404).json({ error: 'User not found.' });
     const validPreset = typeof avatarPreset === 'string' && /^\/img\/avatars\/(male|female)-[1-4]\.svg$/.test(avatarPreset);
+    console.log('Uploaded file:', req.file);
     const avatar = req.file ? await db.saveMedia(req.file) : (validPreset ? avatarPreset : cur.avatar);
     await db.run(
       'UPDATE users SET name=?, bio=?, branch=?, year=?, avatar=? WHERE id=?',
