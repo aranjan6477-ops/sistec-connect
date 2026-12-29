@@ -340,24 +340,34 @@ const db = {
     return { lastInsertRowid: Number(info.lastInsertRowid), changes: info.changes };
   },
 
+
   async saveMedia(file) {
     if (!file) return null;
+
     try {
       const buf = fs.readFileSync(file.path);
+
       if (useMysql) {
-        await db.run(
-          'INSERT IGNORE INTO media_files (filename, mime, data) VALUES (?, ?, ?)',
+        const result = await db.run(
+          'INSERT INTO media_files (filename, mime, data) VALUES (?, ?, ?)',
           [file.filename, file.mimetype || 'application/octet-stream', buf]
         );
+        console.log('Image saved in MySQL:', file.filename);
       } else {
         await db.run(
           'INSERT INTO media_files (filename, mime, data) VALUES (?, ?, ?) ON CONFLICT (filename) DO NOTHING',
           [file.filename, file.mimetype || 'application/octet-stream', buf]
         );
+        console.log('Image saved in database:', file.filename);
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      console.error('Image save error:', err);
+      throw err;
+    }
+
     return '/uploads/' + file.filename;
   },
+
 
   async deleteMedia(fileUrl) {
     if (!fileUrl) return;
