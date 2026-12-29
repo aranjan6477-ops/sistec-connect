@@ -135,6 +135,9 @@
               <button type="button" class="pw-eye" aria-label="Show password">&#128065;</button>
             </div>
           </label>
+          <div style="display:flex;justify-content:flex-end;margin:-.4rem 0 .9rem">
+            <button id="show-forgot" class="link" type="button" style="font-size:.86rem">Forgot password?</button>
+          </div>
           <button class="btn btn-lg" type="submit">Log in to Campus &rarr;</button>
         </form>
 
@@ -178,6 +181,27 @@
             </div>
           </label>
           <button class="btn btn-lg" type="submit">Create Campus Account &rarr;</button>
+        </form>
+
+        <form id="forgot-form" class="hidden">
+          <p class="sub" style="margin-bottom:1rem;font-size:.88rem">Verify your college email and enrollment number to set a new password.</p>
+          <label>College email
+            <input name="email" type="email" placeholder="you@sistec.ac.in" autocomplete="email" required>
+          </label>
+          <label>Enrollment number
+            <input name="enrollment" placeholder="e.g. 0187CS221001" required>
+          </label>
+          <label>New password (6+ characters)
+            <div class="pw-wrap">
+              <input name="newPassword" type="password" minlength="6" placeholder="Create a new password"
+                autocomplete="new-password" required>
+              <button type="button" class="pw-eye" aria-label="Show password">&#128065;</button>
+            </div>
+          </label>
+          <button class="btn btn-lg" type="submit">Reset Password &rarr;</button>
+          <div style="text-align:center;margin-top:.9rem">
+            <button id="back-to-login" class="link" type="button" style="font-size:.88rem">&larr; Back to Log in</button>
+          </div>
         </form>
         <p id="auth-error" class="error" role="alert"></p>
       </div>

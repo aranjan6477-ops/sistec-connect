@@ -112,9 +112,26 @@ async function normalizeFormMedia(formEl) {
   return out;
 }
 
-const avatar = (u, cls = 'avatar') => u?.avatar
-  ? `<img class="${cls}" src="${esc(u.avatar)}" alt="${esc(u.name || '')}">`
-  : `<div class="${cls}">${esc((u?.name || '?')[0].toUpperCase())}</div>`;
+const AVATAR_PRESETS = {
+  male: [
+    { src: '/img/avatars/male-1.svg', label: 'Classic' },
+    { src: '/img/avatars/male-2.svg', label: 'Coder' },
+    { src: '/img/avatars/male-3.svg', label: 'Chill' },
+    { src: '/img/avatars/male-4.svg', label: 'Sporty' }
+  ],
+  female: [
+    { src: '/img/avatars/female-1.svg', label: 'Creative' },
+    { src: '/img/avatars/female-2.svg', label: 'Scholar' },
+    { src: '/img/avatars/female-3.svg', label: 'Modest' },
+    { src: '/img/avatars/female-4.svg', label: 'Classic' }
+  ]
+};
+
+const avatar = (u, cls = 'avatar') => {
+  const initial = esc((u?.name || '?')[0].toUpperCase());
+  if (!u?.avatar) return `<div class="${cls}">${initial}</div>`;
+  return `<img class="${cls}" src="${esc(u.avatar)}" alt="" onerror="const d=document.createElement('div');d.className='${cls}';d.textContent='${initial}';this.replaceWith(d);">`;
+};
 
 function copyText(text, label = 'Copied') {
   navigator.clipboard?.writeText(text).then(() => toast(`${label}: ${text}`)).catch(() => toast(text));
@@ -408,8 +425,8 @@ async function renderViewer() {
         const box = $('#viewer-comments');
         if (!box) return;
         box.innerHTML = list.length
-          ? list.map(c => `<div class="comment-item"><b>${esc(c.name)}</b>${esc(c.body)}</div>`).join('')
-          : `<small style="opacity:.7">No comments yet. Say hi!</small>`;
+          ? list.map(c => `<div class="comment-item"><span><b>${esc(c.name)}</b>${esc(c.body)}</span><small>${timeAgo(c.created_at)}</small></div>`).join('')
+          : `<div class="comment-empty">No comments yet. Say hi!</div>`;
         box.scrollTop = box.scrollHeight;
       } catch { /* ignore */ }
     };
@@ -471,14 +488,17 @@ $('#modal').onclick = (e) => { if (e.target.id === 'modal') closeModal(); };
 function showAuth(mode) {
   $('#login-form').classList.toggle('hidden', mode !== 'login');
   $('#register-form').classList.toggle('hidden', mode !== 'register');
-  $('#tab-login').classList.toggle('active', mode === 'login');
+  $('#forgot-form').classList.toggle('hidden', mode !== 'forgot');
+  $('#tab-login').classList.toggle('active', mode === 'login' || mode === 'forgot');
   $('#tab-register').classList.toggle('active', mode === 'register');
-  $('#tab-login').setAttribute('aria-selected', mode === 'login');
+  $('#tab-login').setAttribute('aria-selected', mode === 'login' || mode === 'forgot');
   $('#tab-register').setAttribute('aria-selected', mode === 'register');
   $('#auth-error').textContent = '';
 }
 $('#tab-login').onclick = () => showAuth('login');
 $('#tab-register').onclick = () => showAuth('register');
+$('#show-forgot').onclick = () => showAuth('forgot');
+$('#back-to-login').onclick = () => showAuth('login');
 
 async function submitAuth(e, path) {
   e.preventDefault();
@@ -494,6 +514,18 @@ async function submitAuth(e, path) {
 }
 $('#login-form').onsubmit = (e) => submitAuth(e, '/auth/login');
 $('#register-form').onsubmit = (e) => submitAuth(e, '/auth/register');
+$('#forgot-form').onsubmit = async (e) => {
+  e.preventDefault();
+  $('#auth-error').textContent = '';
+  try {
+    await withBusy(e.target.querySelector('button[type="submit"]'), 'Resetting...', async () => {
+      await api('/auth/forgot-password', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+      e.target.reset();
+      showAuth('login');
+      toast('Password updated! Please log in.');
+    });
+  } catch (err) { $('#auth-error').textContent = err.message; }
+};
 
 function logout() { localStorage.removeItem('token'); me = null; location.hash = ''; boot(); }
 $('#logout').onclick = logout;
@@ -931,7 +963,9 @@ async function studentDetailView(id) {
 }
 
 function profileView() {
-  const curTheme = document.documentElement.dataset.theme || 'dark';
+  let avatarGender = me.avatar?.includes('female-') ? 'female' : 'male';
+  let selectedPreset = me.avatar?.startsWith('/img/avatars/') ? me.avatar : '';
+
   view.innerHTML = `
     <div class="profile-grid">
       <div class="panel">
@@ -944,42 +978,76 @@ function profileView() {
           </div>
         </div>
 
+        <div class="avatar-picker-box">
+          <div class="avatar-picker-head">
+            <div>
+              <b style="font-size:.95rem">Choose Character Avatar</b>
+              <small style="display:block;color:var(--muted);font-size:.8rem">Use a Male or Female character instead of showing your face.</small>
+            </div>
+            <div class="avatar-tabs">
+              <button type="button" class="avatar-tab ${avatarGender === 'male' ? 'active' : ''}" data-gender="male">Male</button>
+              <button type="button" class="avatar-tab ${avatarGender === 'female' ? 'active' : ''}" data-gender="female">Female</button>
+            </div>
+          </div>
+          <div id="avatar-preset-grid" class="avatar-grid"></div>
+        </div>
+
         <form id="profile-form" class="profile-form">
+          <input type="hidden" name="avatarPreset" value="${esc(selectedPreset)}">
           <label>Full name<input name="name" value="${esc(me.name)}" required></label>
           <div class="row">
             <label>Branch<input name="branch" value="${esc(me.branch || '')}"></label>
             <label>Year<input name="year" value="${esc(me.year || '')}"></label>
           </div>
           <label>Bio<textarea name="bio" rows="3" maxlength="200">${esc(me.bio || '')}</textarea></label>
-          <label>Update profile photo<input type="file" name="avatar" accept="image/*"></label>
+          <label>Or upload your own photo<input type="file" name="avatar" accept="image/*"></label>
           <button class="btn" type="submit">Save profile</button>
         </form>
       </div>
 
-      <div style="display:grid;gap:1.2rem">
-        <div id="my-qr-wrap"></div>
-
-        <div class="panel">
-          <h3>Appearance</h3>
-          <p style="font-size:.86rem;color:var(--muted);margin-top:.2rem">Switch between Light and Dark theme anytime.</p>
-          <div class="theme-switcher">
-            <button type="button" class="theme-opt ${curTheme === 'light' ? 'active' : ''}" data-theme-opt="light">${SUN_SVG} Light</button>
-            <button type="button" class="theme-opt ${curTheme === 'dark' ? 'active' : ''}" data-theme-opt="dark">${MOON_SVG} Dark</button>
-          </div>
-        </div>
-      </div>
+      <div id="my-qr-wrap"></div>
     </div>
   `;
 
   renderQrCard($('#my-qr-wrap'), me.id);
 
-  view.querySelectorAll('.theme-opt').forEach(b => {
-    b.onclick = () => applyTheme(b.dataset.themeOpt);
+  const renderAvatarGrid = () => {
+    const list = AVATAR_PRESETS[avatarGender];
+    $('#avatar-preset-grid').innerHTML = list.map(a => `
+      <button type="button" class="avatar-opt ${selectedPreset === a.src ? 'selected' : ''}" data-src="${a.src}">
+        <img src="${a.src}" alt="${a.label}">
+        <span>${a.label}</span>
+      </button>
+    `).join('');
+
+    $('#avatar-preset-grid').querySelectorAll('.avatar-opt').forEach(btn => {
+      btn.onclick = () => {
+        selectedPreset = btn.dataset.src;
+        $('#profile-form input[name="avatarPreset"]').value = selectedPreset;
+        $('#profile-form input[name="avatar"]').value = '';
+        $('#profile-avatar-wrap').innerHTML = `<img class="avatar" src="${selectedPreset}" alt="">`;
+        renderAvatarGrid();
+      };
+    });
+  };
+  renderAvatarGrid();
+
+  view.querySelectorAll('.avatar-tab').forEach(tab => {
+    tab.onclick = () => {
+      avatarGender = tab.dataset.gender;
+      view.querySelectorAll('.avatar-tab').forEach(t => t.classList.toggle('active', t === tab));
+      renderAvatarGrid();
+    };
   });
 
   $('#profile-form input[name="avatar"]').onchange = (e) => {
     const f = e.target.files[0];
-    if (f) $('#profile-avatar-wrap').innerHTML = `<img class="avatar" src="${URL.createObjectURL(f)}" alt="Preview">`;
+    if (f) {
+      selectedPreset = '';
+      $('#profile-form input[name="avatarPreset"]').value = '';
+      renderAvatarGrid();
+      $('#profile-avatar-wrap').innerHTML = `<img class="avatar" src="${URL.createObjectURL(f)}" alt="Preview">`;
+    }
   };
 
   $('#profile-form').onsubmit = async (e) => {

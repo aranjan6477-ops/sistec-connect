@@ -52,6 +52,28 @@ router.post('/login', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+router.post('/forgot-password', async (req, res, next) => {
+  try {
+    const { email = '', enrollment = '', newPassword = '' } = req.body;
+    if (!email.trim() || !enrollment.trim() || !newPassword) {
+      return res.status(400).json({ error: 'Email, enrollment number, and new password are required.' });
+    }
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+    }
+    const user = await db.get(
+      'SELECT id FROM users WHERE email=? AND enrollment=?',
+      [email.trim().toLowerCase(), enrollment.trim().toUpperCase()]
+    );
+    if (!user) {
+      return res.status(404).json({ error: 'No account matched that email and enrollment number.' });
+    }
+    const hash = bcrypt.hashSync(newPassword, 10);
+    await db.run('UPDATE users SET password_hash=? WHERE id=?', [hash, user.id]);
+    res.json({ ok: true });
+  } catch (err) { next(err); }
+});
+
 router.get('/me', requireAuth, async (req, res, next) => {
   try {
     const user = await db.get('SELECT * FROM users WHERE id=?', [req.userId]);
@@ -62,10 +84,11 @@ router.get('/me', requireAuth, async (req, res, next) => {
 
 router.put('/me', requireAuth, upload.single('avatar'), async (req, res, next) => {
   try {
-    const { name, bio, branch, year } = req.body;
+    const { name, bio, branch, year, avatarPreset } = req.body;
     const cur = await db.get('SELECT * FROM users WHERE id=?', [req.userId]);
     if (!cur) return res.status(404).json({ error: 'User not found.' });
-    const avatar = req.file ? await db.saveMedia(req.file) : cur.avatar;
+    const validPreset = typeof avatarPreset === 'string' && /^\/img\/avatars\/(male|female)-[1-4]\.svg$/.test(avatarPreset);
+    const avatar = req.file ? await db.saveMedia(req.file) : (validPreset ? avatarPreset : cur.avatar);
     await db.run(
       'UPDATE users SET name=?, bio=?, branch=?, year=?, avatar=? WHERE id=?',
       [name || cur.name, bio ?? cur.bio, branch ?? cur.branch, year ?? cur.year, avatar, req.userId]
