@@ -250,15 +250,15 @@ const db = {
       mysqlPool = connStr
         ? mysql.createPool(connStr)
         : mysql.createPool({
-            host: process.env.MYSQL_HOST || 'localhost',
-            port: Number(process.env.MYSQL_PORT || 3306),
-            user: process.env.MYSQL_USER || 'root',
-            password: process.env.MYSQL_PASSWORD || '',
-            database: process.env.MYSQL_DATABASE || 'sistec_connect'
-          });
+          host: process.env.MYSQL_HOST || 'localhost',
+          port: Number(process.env.MYSQL_PORT || 3306),
+          user: process.env.MYSQL_USER || 'root',
+          password: process.env.MYSQL_PASSWORD || '',
+          database: process.env.MYSQL_DATABASE || 'sistec_connect'
+        });
       for (const stmt of SCHEMA_MYSQL) await mysqlPool.query(stmt);
-      try { await mysqlPool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'student'"); } catch {}
-      try { await mysqlPool.query("ALTER TABLE events ADD COLUMN password_hash VARCHAR(255)"); } catch {}
+      try { await mysqlPool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'student'"); } catch { }
+      try { await mysqlPool.query("ALTER TABLE events ADD COLUMN password_hash VARCHAR(255)"); } catch { }
       const hasAdmin = await db.get("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
       if (!hasAdmin) {
         await mysqlPool.query("UPDATE users SET role = 'admin' WHERE id = (SELECT id FROM (SELECT MIN(id) AS id FROM users) t)");
@@ -283,12 +283,12 @@ const db = {
       sqlite = new DatabaseSync(process.env.DB_PATH || path.join(__dirname, '..', 'campus.db'));
       sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       sqlite.exec(SCHEMA_SQLITE);
-      try { sqlite.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student'"); } catch {}
-      try { sqlite.exec("ALTER TABLE events ADD COLUMN password_hash TEXT"); } catch {}
+      try { sqlite.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student'"); } catch { }
+      try { sqlite.exec("ALTER TABLE events ADD COLUMN password_hash TEXT"); } catch { }
       try {
         const hasAdmin = sqlite.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get();
         if (!hasAdmin) sqlite.exec("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)");
-      } catch {}
+      } catch { }
       console.log('Connected to SQLite database.');
     }
   },
@@ -356,8 +356,8 @@ const db = {
   async deleteMedia(fileUrl) {
     if (!fileUrl) return;
     const filename = path.basename(fileUrl);
-    fs.unlink(path.join(__dirname, '..', 'uploads', filename), () => {});
-    try { await db.run('DELETE FROM media_files WHERE filename = ?', [filename]); } catch {}
+    fs.unlink(path.join(__dirname, '..', 'uploads', filename), () => { });
+    try { await db.run('DELETE FROM media_files WHERE filename = ?', [filename]); } catch { }
   }
 };
 
