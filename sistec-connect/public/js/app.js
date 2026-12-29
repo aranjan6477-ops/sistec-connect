@@ -26,13 +26,38 @@ function toast(msg) {
   t._timer = setTimeout(() => t.classList.remove('show'), 2800);
 }
 
+function getEventToken(code) {
+  return sessionStorage.getItem('ev_token_' + String(code || '').toUpperCase()) || '';
+}
+function setEventToken(code, token) {
+  const k = 'ev_token_' + String(code || '').toUpperCase();
+  if (token) sessionStorage.setItem(k, token);
+  else sessionStorage.removeItem(k);
+}
+function generateEventPassword() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
 async function api(path, { method = 'GET', body, form } = {}) {
   const headers = { Authorization: 'Bearer ' + (localStorage.token || '') };
+  const evMatch = path.match(/^\/events\/([^/]+)/);
+  if (evMatch) {
+    const evTok = getEventToken(evMatch[1]);
+    if (evTok) headers['X-Event-Token'] = evTok;
+  }
   if (body) headers['Content-Type'] = 'application/json';
   const res = await fetch('/api' + path, { method, headers, body: body ? JSON.stringify(body) : form });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401 && localStorage.token) logout();
-  if (!res.ok) throw new Error(data.error || 'Something went wrong.');
+  if (!res.ok) {
+    const err = new Error(data.error || 'Something went wrong.');
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
   return data;
 }
 
@@ -315,7 +340,10 @@ function renderEventCards(container, events, emptyText = 'No events found.') {
     <div class="event-list">
       ${events.map((ev, i) => `
         <button class="event" data-code="${esc(ev.code)}" style="--i:${i}" type="button">
-          <div class="code-row"><span class="code">${esc(ev.code)}</span></div>
+          <div class="code-row">
+            <span class="code">${esc(ev.code)}</span>
+            ${ev.is_locked ? `<span class="badge amber">&#128274; Locked</span>` : ''}
+          </div>
           <h3>${esc(ev.title)}</h3>
           ${ev.description ? `<p>${esc(ev.description)}</p>` : ''}
           <small>${ev.event_date ? esc(ev.event_date) + ' &middot; ' : ''}${ev.creator ? `By ${esc(ev.creator)} &middot; ` : ''}${ev.media_count} item${ev.media_count === 1 ? '' : 's'}</small>
@@ -475,20 +503,13 @@ async function feedView() {
   const categories = ['All', 'General', 'Club', 'Hackathon', 'Placement', 'Lost & Found'];
   let activeCat = 'All';
 
-  const [postsInitial, stories, events, users] = await Promise.all([
-    api('/posts'), api('/stories'), api('/events'), api('/users')
-  ]);
+  const postsInitial = await api('/posts');
 
   view.innerHTML = `
     <div class="welcome-banner">
       <div>
         <h2>Hey ${esc(me.name.split(' ')[0])}, welcome to SISTEC Connect</h2>
         <p>Share campus updates, club news, hackathon teams, or lost &amp; found notices.</p>
-      </div>
-      <div class="stat-pills">
-        <a href="#/stories" class="stat-pill">${stories.length} Stories</a>
-        <a href="#/events" class="stat-pill">${events.length} Events</a>
-        <a href="#/students" class="stat-pill">${users.length} Students</a>
       </div>
     </div>
 
@@ -644,6 +665,12 @@ async function eventsView() {
         <label>Event title<input name="title" placeholder="e.g. Sagar Fiesta 2026" required></label>
         <label>Date<input name="event_date" type="date"></label>
         <label>Description<textarea name="description" rows="2" placeholder="What is this event about?"></textarea></label>
+        <label>Event password (optional — locks gallery)
+          <div style="display:flex;gap:.5rem;margin-top:.35rem">
+            <input id="ev-pw-input" name="password" placeholder="Leave blank for open event, or generate" minlength="4" style="margin:0">
+            <button id="gen-ev-pw" class="btn ghost sm" type="button">Generate</button>
+          </div>
+        </label>
         <button class="btn" type="submit">Create and get code</button>
       </form>
     </details>
@@ -666,11 +693,18 @@ async function eventsView() {
     if (code) location.hash = '#/event/' + code;
   };
 
+  $('#gen-ev-pw').onclick = () => {
+    const pw = generateEventPassword();
+    $('#ev-pw-input').value = pw;
+    copyText(pw, 'Generated password');
+  };
+
   $('#event-form').onsubmit = async (e) => {
     e.preventDefault();
     try {
-      const { code } = await api('/events', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
-      toast('Event created! Code: ' + code);
+      const formObj = Object.fromEntries(new FormData(e.target));
+      const { code, locked } = await api('/events', { method: 'POST', body: formObj });
+      toast(locked ? `Locked event created! Code: ${code}` : `Event created! Code: ${code}`);
       location.hash = '#/event/' + code;
     } catch (err) { toast(err.message); }
   };
@@ -687,7 +721,9 @@ async function eventDetail(code) {
         <div>
           <div class="code-row">
             <span class="code">${esc(ev.code)}</span>
+            ${ev.is_locked ? `<span class="badge amber">&#128274; Locked</span>` : `<span class="badge">Open</span>`}
             <button id="copy-code" class="btn ghost sm" type="button">Copy code</button>
+            ${isCreator ? `<button id="lock-event-btn" class="btn ghost sm" type="button">${ev.is_locked ? 'Change / Unlock' : 'Lock Event'}</button>` : ''}
             ${isCreator ? `<button id="delete-event" class="btn danger sm" type="button">Delete event</button>` : ''}
           </div>
           <h2 style="margin-top:.6rem">${esc(ev.title)}</h2>
@@ -717,6 +753,30 @@ async function eventDetail(code) {
 
     $('#copy-code').onclick = () => copyText(ev.code, 'Event code copied');
     if (isCreator) {
+      $('#lock-event-btn').onclick = () => {
+        openModalForm(ev.is_locked ? 'Manage Event Lock' : 'Lock Event with Password', `
+          <form>
+            <label>New Event Password (leave empty to remove lock)
+              <div style="display:flex;gap:.5rem;margin-top:.35rem">
+                <input id="modal-ev-pw" name="password" placeholder="Min 4 chars, or leave blank to unlock" minlength="4" style="margin:0">
+                <button id="modal-gen-pw" class="btn ghost sm" type="button">Generate</button>
+              </div>
+            </label>
+            <button class="btn" type="submit" style="width:100%">Save Lock Settings</button>
+          </form>
+        `, async (body) => {
+          const res = await api(`/events/${ev.code}/lock`, { method: 'PUT', body });
+          toast(res.locked ? 'Event locked with new password' : 'Event unlocked (now open)');
+          closeModal();
+          eventDetail(ev.code);
+        });
+        $('#modal-gen-pw').onclick = () => {
+          const pw = generateEventPassword();
+          $('#modal-ev-pw').value = pw;
+          copyText(pw, 'Generated password');
+        };
+      };
+
       $('#delete-event').onclick = async () => {
         if (!confirm(`Delete "${ev.title}" and all its photos?`)) return;
         try { await api(`/events/${ev.code}`, { method: 'DELETE' }); toast('Event deleted'); location.hash = '#/events'; }
@@ -748,6 +808,39 @@ async function eventDetail(code) {
       } catch (err) { toast(err.message); }
     };
   } catch (err) {
+    if (err.data?.locked) {
+      const evInfo = err.data;
+      view.innerHTML = `
+        <a href="#/events" class="link">&larr; All events</a>
+        <div class="panel" style="max-width:460px;margin:1.5rem auto;text-align:center">
+          <div class="code-row" style="justify-content:center;margin-bottom:.75rem">
+            <span class="code">${esc(evInfo.code || code)}</span>
+            <span class="badge amber">&#128274; Locked Event</span>
+          </div>
+          <h2>${esc(evInfo.title || 'Protected Event')}</h2>
+          <p class="sub" style="margin-bottom:1.2rem">Hosted by ${esc(evInfo.creator || 'Student')}. Enter the event password to view &amp; upload photos.</p>
+          <form id="unlock-form" style="display:grid;gap:.8rem;text-align:left">
+            <label>Event password
+              <input name="password" type="password" placeholder="Enter event password" required autofocus>
+            </label>
+            <button class="btn accent" type="submit">Unlock Event</button>
+          </form>
+        </div>
+      `;
+      $('#unlock-form').onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await withBusy(e.target.querySelector('button[type="submit"]'), 'Unlocking...', async () => {
+            const password = new FormData(e.target).get('password');
+            const res = await api(`/events/${evInfo.code || code}/unlock`, { method: 'POST', body: { password } });
+            setEventToken(evInfo.code || code, res.eventToken);
+            toast('Event unlocked');
+            eventDetail(evInfo.code || code);
+          });
+        } catch (uErr) { toast(uErr.message); }
+      };
+      return;
+    }
     view.innerHTML = `<div class="empty">${esc(err.message)}<br><br><a href="#/events" class="link">Back to events</a></div>`;
   }
 }

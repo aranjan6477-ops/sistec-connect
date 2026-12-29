@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   code TEXT NOT NULL UNIQUE,
   title TEXT NOT NULL, description TEXT DEFAULT '', event_date TEXT,
+  password_hash TEXT,
   created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
@@ -95,6 +96,7 @@ CREATE TABLE IF NOT EXISTS events (
   id SERIAL PRIMARY KEY,
   code TEXT NOT NULL UNIQUE,
   title TEXT NOT NULL, description TEXT DEFAULT '', event_date TEXT,
+  password_hash TEXT,
   created_by INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -170,6 +172,7 @@ const SCHEMA_MYSQL = [
     title VARCHAR(200) NOT NULL,
     description TEXT,
     event_date VARCHAR(32),
+    password_hash VARCHAR(255),
     created_by INT NOT NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
@@ -255,6 +258,7 @@ const db = {
           });
       for (const stmt of SCHEMA_MYSQL) await mysqlPool.query(stmt);
       try { await mysqlPool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'student'"); } catch {}
+      try { await mysqlPool.query("ALTER TABLE events ADD COLUMN password_hash VARCHAR(255)"); } catch {}
       const hasAdmin = await db.get("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
       if (!hasAdmin) {
         await mysqlPool.query("UPDATE users SET role = 'admin' WHERE id = (SELECT id FROM (SELECT MIN(id) AS id FROM users) t)");
@@ -268,6 +272,7 @@ const db = {
       });
       await pool.query(SCHEMA_PG);
       await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'student'");
+      await pool.query("ALTER TABLE events ADD COLUMN IF NOT EXISTS password_hash TEXT");
       const hasAdmin = await db.get("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1");
       if (!hasAdmin) {
         await pool.query("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)");
@@ -279,6 +284,7 @@ const db = {
       sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       sqlite.exec(SCHEMA_SQLITE);
       try { sqlite.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'student'"); } catch {}
+      try { sqlite.exec("ALTER TABLE events ADD COLUMN password_hash TEXT"); } catch {}
       try {
         const hasAdmin = sqlite.prepare("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1").get();
         if (!hasAdmin) sqlite.exec("UPDATE users SET role = 'admin' WHERE id = (SELECT MIN(id) FROM users)");
