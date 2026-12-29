@@ -254,7 +254,13 @@ const db = {
           port: Number(process.env.MYSQL_PORT || 3306),
           user: process.env.MYSQL_USER || 'root',
           password: process.env.MYSQL_PASSWORD || '',
-          database: process.env.MYSQL_DATABASE || 'sistec_connect'
+          database: process.env.MYSQL_DATABASE || 'sistec_connect',
+          ssl: undefined,
+          enableKeepAlive: true,
+          authPlugins: {
+            mysql_clear_password: undefined
+          },
+          allowPublicKeyRetrieval: true
         });
       for (const stmt of SCHEMA_MYSQL) await mysqlPool.query(stmt);
       try { await mysqlPool.query("ALTER TABLE users ADD COLUMN role VARCHAR(32) NOT NULL DEFAULT 'student'"); } catch { }
